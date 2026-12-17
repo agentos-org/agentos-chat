@@ -8,6 +8,8 @@ export interface ChatImage {
   dataUrl: string
 }
 
+export type ChatImagePickerIssue = 'too-large' | 'unreadable' | 'limit'
+
 export const maxChatImages = 4
 export const maxChatImageBytes = 5 * 1024 * 1024
 export const chatImageAccept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp'

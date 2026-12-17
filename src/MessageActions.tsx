@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Icon } from './Icon'
 
 const copy = {
-  zh: { actions: '消息操作', copy: '复制消息', copied: '已复制', failed: '复制失败' },
-  en: { actions: 'Message actions', copy: 'Copy message', copied: 'Copied', failed: 'Couldn’t copy' },
+  zh: { actions: '消息操作', copy: '复制消息', edit: '编辑消息', copied: '已复制', failed: '复制失败' },
+  en: { actions: 'Message actions', copy: 'Copy message', edit: 'Edit message', copied: 'Copied', failed: 'Couldn’t copy' },
 }
 
-export function MessageActions({ text, chinese }: { text: string; chinese: boolean }) {
+export function MessageActions({ text, chinese, onEdit }: { text: string; chinese: boolean; onEdit?: () => void }) {
   const t = chinese ? copy.zh : copy.en
   const [feedback, setFeedback] = useState<'copied' | 'failed'>()
   const attempt = useRef(0)
@@ -28,9 +28,12 @@ export function MessageActions({ text, chinese }: { text: string; chinese: boole
   }
 
   return <div className="message-actions" role="group" aria-label={t.actions} data-feedback={feedback}>
-    <button type="button" className="message-action" aria-label={t.copy} title={t.copy} onClick={copyMessage}>
+    {!!text.trim() && <button type="button" className="message-action" aria-label={t.copy} title={t.copy} onClick={copyMessage}>
       <Icon name={feedback === 'copied' ? 'check' : 'copy'} />
-    </button>
+    </button>}
+    {onEdit && <button type="button" className="message-action message-edit-action" aria-label={t.edit} title={t.edit} onClick={onEdit}>
+      <Icon name="edit" />
+    </button>}
     <span className="message-action-feedback" role="status">{feedback && t[feedback]}</span>
   </div>
 }

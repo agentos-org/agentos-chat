@@ -1,0 +1,75 @@
+.message-item[data-role="user"][data-editing] {
+  width: min(100%, 520px);
+  max-width: 100%;
+}
+
+.message-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--user-bubble);
+}
+
+.message-editor textarea {
+  field-sizing: content;
+  width: 100%;
+  min-width: 0;
+  min-height: 4.5em;
+  max-height: min(30vh, 15em);
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--input);
+  line-height: 1.5;
+}
+
+.message-editor .message-images {
+  --thumbnail-width: 84px;
+  --thumbnail-height: 84px;
+}
+
+.message-editor-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.message-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.message-editor-actions button {
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.message-editor-actions button:hover { background: var(--hover); }
+.message-editor-actions button[type="submit"] {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.message-editor-actions button[type="submit"]:hover:not(:disabled) { opacity: .88; }
+.message-editor-actions button[type="submit"]:disabled {
+  color: var(--tertiary);
+  background: var(--hover);
+}
+
+@media (pointer: coarse) {
+  .message-editor-actions button { min-height: 44px; }
+}

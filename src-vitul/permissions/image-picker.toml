@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-pick-chat-images"
+description = "Allows selecting and reading chat images from the native file picker."
+commands.allow = ["pick_chat_images"]

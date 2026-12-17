@@ -52,15 +52,15 @@ export function removeChatImages(ids: readonly string[]) {
   return updateStoredImages(store => ids.forEach(id => store.delete(id)))
 }
 
-export async function loadChatImageUrl(id: string): Promise<string | undefined> {
+export async function loadChatImage(id: string): Promise<ChatImage | undefined> {
   const recent = recentImages.get(id)
-  if (recent) return recent.dataUrl
+  if (recent) return recent
 
   try {
     const db = await openDatabase()
-    return await new Promise<string | undefined>((resolve, reject) => {
+    return await new Promise<ChatImage | undefined>((resolve, reject) => {
       const request = db.transaction(storeName).objectStore(storeName).get(id)
-      request.onsuccess = () => resolve((request.result as ChatImage | undefined)?.dataUrl)
+      request.onsuccess = () => resolve(request.result as ChatImage | undefined)
       request.onerror = () => reject(request.error)
     })
   } catch {

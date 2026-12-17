@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "macos-image-picker",
+  "description": "Image selection for the main macOS chat window",
+  "platforms": ["macOS"],
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-pick-chat-images"]
+}

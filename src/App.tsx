@@ -2,20 +2,22 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import type { Completions, ModelInfo } from 'agentos-sdk-ts'
 import Markdown from 'react-markdown'
 import config from '../vitul.conf.json'
-import { ChatImageError, maxChatImageBytes, maxChatImages, readChatImage, supportsChatImages, type ChatImage } from './chat-attachments'
+import { ChatImageError, maxChatImageBytes, maxChatImages, readChatImage, supportsChatImages, type ChatImage, type ChatImagePickerIssue } from './chat-attachments'
 import { ChatComposer } from './ChatComposer'
 import { FloatingMenu } from './FloatingMenu'
 import { HistoryChatRow } from './HistoryChatRow'
 import { HistoryDialog } from './HistoryDialog'
 import { Icon } from './Icon'
+import { ImagePreview } from './ImagePreview'
 import { MessageActions } from './MessageActions'
+import { MessageEditor } from './MessageEditor'
 import { SettingsDialog } from './SettingsDialog'
 import {
   conversationTitle, loadAppearance, loadConnection, loadConversations, newId, recentContext,
   saveAppearance, saveConnection, saveConversations, type Appearance, type Message, type MessageImage,
 } from './chat-storage'
 import { applyAppearance, getHostContext, subscribeHostContext } from './host-context'
-import { loadChatImageUrl, removeChatImages, storeChatImages } from './image-history'
+import { loadChatImage, removeChatImages, storeChatImages } from './image-history'
 import { createAgentOSClient } from './lib/agentos'
 import { ChatGateway } from './lib/chat-gateway'
 
@@ -25,6 +27,7 @@ type Run = { id: string; controller: AbortController; reply: Message; startedAt:
 type RunControl = { id: string; controller: AbortController; discarded: boolean }
 type ImageDraft = { images: ChatImage[]; loading: boolean }
 type HistoryAction = { id: string; kind: 'rename' | 'delete' }
+type MessageEdit = { messageId: string; images: ChatImage[] | 'loading' | 'missing' }
 
 const assistantPrompt = 'You are the AgentOS Chat assistant. Answer the user clearly and use Markdown when helpful.'
 const noMessages: readonly Message[] = []
@@ -43,6 +46,8 @@ const copy = {
     offline: 'AgentOS 未连接', online: 'AgentOS 已连接', loading: '正在连接 AgentOS', settings: '设置', reconnect: '重新连接 AgentOS',
     imageLimit: `每条消息最多添加 ${maxChatImages} 张图片。`, imageSize: `每张图片不能超过 ${imageSizeMb} MB。`,
     imageError: '部分图片无法读取，请选择支持的图片文件。', imageMissing: '图片无法显示',
+    previewImage: '预览图片',
+    editImagesMissing: '原消息的图片无法读取。', editImagesUnsupported: '请选择支持图片的模型来重新发送。',
     window: '窗口操作', minimize: '最小化', maximize: '最大化或还原', close: '关闭窗口',
   },
   en: {
@@ -53,6 +58,8 @@ const copy = {
     offline: 'AgentOS offline', online: 'AgentOS connected', loading: 'Connecting to AgentOS', settings: 'Settings', reconnect: 'Reconnect to AgentOS',
     imageLimit: `You can attach up to ${maxChatImages} images per message.`, imageSize: `Images must be ${imageSizeMb} MB or less.`,
     imageError: 'Some images could not be read. Choose a supported image file.', imageMissing: 'Image unavailable',
+    previewImage: 'Preview image',
+    editImagesMissing: 'Could not read the original message’s images.', editImagesUnsupported: 'Choose a model that supports images to resend.',
     window: 'Window controls', minimize: 'Minimize', maximize: 'Maximize or restore', close: 'Close window',
   },
 }
@@ -75,6 +82,8 @@ function App() {
   const [feedback, setFeedback] = useState<Record<string, Feedback | undefined>>({})
   const [completions, setCompletions] = useState<Record<string, Completions | undefined>>({})
   const [run, setRun] = useState<Run>()
+  const [imagePreview, setImagePreview] = useState<{ src: string; name: string }>()
+  const [messageEdit, setMessageEdit] = useState<MessageEdit>()
   const [historyAction, setHistoryAction] = useState<HistoryAction>()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -95,6 +104,15 @@ function App() {
   const draft = drafts[activeId] ?? ''
   const images = imageDrafts[activeId]?.images ?? noImages
   const readingImages = imageDrafts[activeId]?.loading ?? false
+  const canGenerate = connection === 'online' && modelConnection === 'online'
+  let lastUserIndex = messages.length - 1
+  while (lastUserIndex >= 0 && messages[lastUserIndex].role !== 'user') lastUserIndex--
+  const lastUserMessage = messages[lastUserIndex]
+  const edit = messageEdit?.messageId === lastUserMessage?.id ? messageEdit : undefined
+  const editImages = Array.isArray(edit?.images) ? edit.images : undefined
+  const editError = edit?.images === 'missing' ? t.editImagesMissing
+    : canGenerate && lastUserMessage?.images?.length && !supportsImages ? t.editImagesUnsupported : undefined
+  const editCanSend = canGenerate && (!run || run.id === activeId) && editImages !== undefined && !editError
 
   useEffect(() => saveConversations(chats), [chats])
   useEffect(() => saveConnection(preferences), [preferences])
@@ -180,9 +198,19 @@ function App() {
   }
 
   function selectChat(id: string) {
+    if (id !== activeId) setMessageEdit(undefined)
     setActiveId(id)
     setDrawerOpen(false)
-    requestAnimationFrame(() => workspace.current?.querySelector('textarea')?.focus())
+    if (id !== activeId || !edit) focusComposer()
+  }
+
+  function focusComposer() {
+    requestAnimationFrame(() => workspace.current?.querySelector<HTMLTextAreaElement>('.composer-entry textarea')?.focus())
+  }
+
+  function previewImage(src: string, name: string, trigger: HTMLButtonElement) {
+    trigger.focus({ preventScroll: true })
+    setImagePreview({ src, name })
   }
 
   function renameChat(id: string, title: string) {
@@ -194,13 +222,7 @@ function App() {
     const index = chats.findIndex(chat => chat.id === id)
     if (index < 0) return
 
-    const currentRun = running.current
-    if (currentRun?.id === id) {
-      currentRun.discarded = true
-      running.current = null
-      setRun(undefined)
-      currentRun.controller.abort()
-    }
+    discardReply(id)
     gateway.resetSession(id)
     imageReads.current.delete(id)
     setDrafts(current => withoutConversation(current, id))
@@ -217,6 +239,15 @@ function App() {
     else requestAnimationFrame(() => newChatButton.current?.focus())
   }
 
+  function discardReply(id: string) {
+    const current = running.current
+    if (current?.id !== id) return
+    current.discarded = true
+    running.current = null
+    setRun(undefined)
+    current.controller.abort()
+  }
+
   function append(id: string, message: Message) {
     const updatedAt = Date.now()
     setChats(list => {
@@ -228,12 +259,20 @@ function App() {
     })
   }
 
-  function addImages(files: File[]) {
+  function addImages(files: File[], pickerIssue?: ChatImagePickerIssue) {
     const id = activeId
-    if (!supportsImages || imageReads.current.has(id) || !files.length) return
+    if (!supportsImages || imageReads.current.has(id) || (!files.length && !pickerIssue)) return
     const slots = maxChatImages - images.length
     if (slots <= 0) {
       setFeedback(current => ({ ...current, [id]: { text: t.imageLimit, error: true } }))
+      return
+    }
+
+    const pickerMessage = pickerIssue && {
+      'too-large': t.imageSize, unreadable: t.imageError, limit: t.imageLimit,
+    }[pickerIssue]
+    if (!files.length) {
+      if (pickerMessage) setFeedback(current => ({ ...current, [id]: { text: pickerMessage, error: true } }))
       return
     }
 
@@ -245,8 +284,9 @@ function App() {
       const added = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
       const failed = results.find(result => result.status === 'rejected')
       const error = failed?.reason
-      const text = error instanceof ChatImageError && error.code === 'too-large' ? t.imageSize
-        : failed ? t.imageError : files.length > slots ? t.imageLimit : undefined
+      const oversized = pickerIssue === 'too-large' || (error instanceof ChatImageError && error.code === 'too-large')
+      const text = oversized ? t.imageSize
+        : failed || pickerIssue === 'unreadable' ? t.imageError : files.length > slots ? t.imageLimit : pickerMessage
       setImageDrafts(current => ({ ...current, [id]: { images: [...(current[id]?.images ?? []), ...added], loading: false } }))
       if (text) setFeedback(current => ({ ...current, [id]: { text, error: true } }))
     })
@@ -260,12 +300,67 @@ function App() {
     })
   }
 
+  function editLastMessage(message: Message) {
+    const attachments = message.images ?? []
+    const requested: MessageEdit = { messageId: message.id, images: attachments.length ? 'loading' : noImages }
+    setMessageEdit(requested)
+    if (!attachments.length) return
+    void Promise.all(attachments.map(image => loadChatImage(image.id))).then(loaded => {
+      const images = loaded.filter((image): image is ChatImage => Boolean(image?.dataUrl))
+      setMessageEdit(current => current === requested
+        ? { ...requested, images: images.length === attachments.length ? images : 'missing' }
+        : current)
+    })
+  }
+
+  function cancelMessageEdit() {
+    setMessageEdit(undefined)
+    requestAnimationFrame(() => workspace.current?.querySelector<HTMLButtonElement>('.message-edit-action')?.focus({ preventScroll: true }))
+  }
+
+  function resendMessage(text: string) {
+    const question = text.trim()
+    if (!editCanSend || !editImages || (!question && !editImages.length) ||
+        (running.current && running.current.id !== activeId)) return
+
+    const id = activeId
+    const previous = messages.slice(0, lastUserIndex)
+    const replacement = { ...lastUserMessage, text: question }
+    const updatedAt = Date.now()
+    discardReply(id)
+    gateway.resetSession(id)
+    setChats(list => {
+      const current = list.find(chat => chat.id === id)
+      if (!current) return list
+      return [
+        { ...current, updatedAt, messages: [...previous, replacement] },
+        ...list.filter(chat => chat.id !== id),
+      ]
+    })
+    setMessageEdit(undefined)
+    setCompletions(current => withoutConversation(current, id))
+    startReply(id, question, editImages, previous)
+    focusComposer()
+  }
+
   function send() {
     const question = draft.trim()
     if ((!question && !images.length) || (images.length && !supportsImages) || readingImages ||
-      running.current || connection !== 'online' || modelConnection !== 'online') return
+      running.current || edit || !canGenerate) return
 
     const id = activeId
+    if (id === emptyId) setEmptyId(newId())
+    setDrafts(current => ({ ...current, [id]: '' }))
+    setImageDrafts(current => current[id] ? { ...current, [id]: { images: [], loading: false } } : current)
+    storeChatImages(images)
+    append(id, {
+      id: newId(), role: 'user', text: question,
+      ...(images.length ? { images: images.map(({ id, name }) => ({ id, name })) } : {}),
+    })
+    startReply(id, question, images, messages)
+  }
+
+  function startReply(id: string, question: string, images: ChatImage[], previous: readonly Message[]) {
     const controller = new AbortController()
     const { signal } = controller
     const startedAt = Date.now()
@@ -273,15 +368,7 @@ function App() {
     const control: RunControl = { id, controller, discarded: false }
     running.current = control
     nearEnd.current = true
-    if (id === emptyId) setEmptyId(newId())
-    setDrafts(current => ({ ...current, [id]: '' }))
-    setImageDrafts(current => current[id] ? { ...current, [id]: { images: [], loading: false } } : current)
     setFeedback(current => ({ ...current, [id]: undefined }))
-    storeChatImages(images)
-    append(id, {
-      id: newId(), role: 'user', text: question,
-      ...(images.length ? { images: images.map(({ id, name }) => ({ id, name })) } : {}),
-    })
     setRun({ id, controller, reply: { ...reply }, startedAt, stopping: false })
 
     function updateReply() {
@@ -296,7 +383,7 @@ function App() {
       modelId: selectedModel?.id ?? '',
       supportsToolCall: selectedModel?.capabilities.tool_call,
       sessionKey: id,
-      previousConversation: recentContext(messages),
+      previousConversation: recentContext(previous),
       onText: text => {
         if (signal.aborted) return
         reply.text = text
@@ -405,19 +492,32 @@ function App() {
             </div>
           ) : (
             <div className="transcript-content">
-              {transcript.map(message => message.role === 'user' ? (
-                <div className="message-item" data-role="user" key={message.id}>
-                  <article className="chat-message user-message" aria-label={t.you}>
-                    {!!message.images?.length && <div className="message-images">
-                      {message.images.map(image => <SentImage image={image} fallback={t.imageMissing} key={image.id}
-                        onLoad={() => { if (nearEnd.current) scrollToEnd() }} />)}
-                    </div>}
-                    {message.text && <div>{message.text}</div>}
-                  </article>
-                  {!!message.text.trim() && <MessageActions text={message.text} chinese={chinese} />}
-                </div>
-              ) : (
-                <div className="assistant-turn" key={message.id}>
+              {transcript.map(message => {
+                if (message.role === 'user') {
+                  const isEditing = edit?.messageId === message.id
+                  const canEdit = message.id === lastUserMessage?.id
+                  const attachments = message.images?.length ? <div className="message-images">
+                    {message.images.map(image => <SentImage image={image} fallback={t.imageMissing} key={image.id}
+                      previewLabel={t.previewImage} onPreview={previewImage}
+                      onLoad={() => { if (nearEnd.current) scrollToEnd() }} />)}
+                  </div> : undefined
+
+                  return <div className="message-item" data-role="user" data-editing={isEditing || undefined} key={message.id}>
+                    {isEditing ? <MessageEditor text={message.text} chinese={chinese} canSend={editCanSend}
+                      pending={edit?.images === 'loading'} error={editError} onCancel={cancelMessageEdit} onSend={resendMessage}>
+                      {attachments}
+                    </MessageEditor> : <>
+                      <article className="chat-message user-message" aria-label={t.you}>
+                        {attachments}
+                        {message.text && <div>{message.text}</div>}
+                      </article>
+                      {(message.text.trim() || canEdit) && <MessageActions text={message.text} chinese={chinese}
+                        onEdit={canEdit ? () => editLastMessage(message) : undefined} />}
+                    </>}
+                  </div>
+                }
+
+                return <div className="assistant-turn" key={message.id}>
                   {(message.id === activeRun?.reply.id || message.durationMs !== undefined || message.reasoning?.trim()) &&
                     <ReplyProcess labels={t} chinese={chinese} message={message}
                       active={message.id === activeRun?.reply.id ? activeRun : undefined} />}
@@ -429,17 +529,20 @@ function App() {
                     <MessageActions text={message.text} chinese={chinese} />
                   </div>}
                 </div>
-              ))}
+              })}
             </div>
           )}
         </div>
-        <ChatComposer key={activeId} chinese={chinese} draft={draft} running={Boolean(run)} active={Boolean(activeRun)}
+        <ChatComposer key={activeId} chinese={chinese} draft={draft} editingMessage={Boolean(edit)}
+          running={Boolean(run)} active={Boolean(activeRun)}
           stopping={Boolean(activeRun?.stopping)} connection={connection} modelConnection={modelConnection} feedback={feedback[activeId]}
           models={models} selected={selectedModel} completions={completions[activeId]}
           supportsImages={supportsImages} readingImages={readingImages} images={images} onAddImages={addImages} onRemoveImage={removeImage}
+          onPreviewImage={previewImage}
           onDraft={value => setDrafts(current => ({ ...current, [activeId]: value }))}
           onSend={send} onStop={stop} onPickModel={pickModel} onRetry={reconnect} />
       </main>
+      {imagePreview && <ImagePreview image={imagePreview} chinese={chinese} onClose={() => setImagePreview(undefined)} />}
       {historyAction && historyTarget && <HistoryDialog kind={historyAction.kind} chinese={chinese}
         title={conversationTitle(historyTarget) || t.newChat} onClose={() => setHistoryAction(undefined)}
         onRename={title => renameChat(historyTarget.id, title)} onDelete={() => deleteChat(historyTarget.id)} />}
@@ -456,19 +559,29 @@ function withoutConversation<T>(values: Record<string, T>, id: string) {
   return next
 }
 
-function SentImage({ image, fallback, onLoad }: { image: MessageImage; fallback: string; onLoad: () => void }) {
+function SentImage({ image, fallback, previewLabel, onLoad, onPreview }: {
+  image: MessageImage
+  fallback: string
+  previewLabel: string
+  onLoad: () => void
+  onPreview: (src: string, name: string, trigger: HTMLButtonElement) => void
+}) {
   const [url, setUrl] = useState<string | null>()
   useEffect(() => {
     let current = true
-    void loadChatImageUrl(image.id).then(result => {
-      if (current) setUrl(result ?? null)
+    void loadChatImage(image.id).then(result => {
+      if (current) setUrl(result?.dataUrl ?? null)
     })
     return () => { current = false }
   }, [image.id])
 
   if (url === undefined) return null
   if (!url) return <span className="message-image-fallback" title={fallback}>{image.name}</span>
-  return <img src={url} alt={image.name} decoding="async" onLoad={onLoad} onError={() => setUrl(null)} />
+  return <button type="button" className="image-preview-trigger message-image-thumbnail"
+    aria-label={`${previewLabel} ${image.name}`.trim()} title={image.name}
+    onClick={event => onPreview(url, image.name, event.currentTarget)}>
+    <img src={url} alt={image.name} decoding="async" onLoad={onLoad} onError={() => setUrl(null)} />
+  </button>
 }
 
 type Labels = (typeof copy)['en'] | (typeof copy)['zh']
