@@ -31,6 +31,7 @@ interface Props {
   connection: 'loading' | 'online' | 'offline'
   disabled: boolean
   onPick: (id: string) => void
+  onOpen: () => void
 }
 
 type SideMenu = { edge: 'right' | 'left'; width: number }
@@ -45,7 +46,7 @@ function branchButton(menu: HTMLDivElement | null, id: string) {
     .find(button => button.dataset.modelSubmenu === id)
 }
 
-export function ModelPicker({ chinese, models, selected, completions, connection, disabled, onPick }: Props) {
+export function ModelPicker({ chinese, models, selected, completions, connection, disabled, onPick, onOpen }: Props) {
   const t = chinese ? copy.zh : copy.en
   const [open, setOpen] = useState(false)
   const [selection, setSelection] = useState<SubmenuSelection>()
@@ -177,6 +178,11 @@ export function ModelPicker({ chinese, models, selected, completions, connection
     target?.focus()
   }, [adjacentId, expanded, selection])
 
+  function openMenu() {
+    setOpen(true)
+    onOpen()
+  }
+
   function focusBranch(id?: string) {
     if (id) branchButton(primary.current, id)?.focus({ preventScroll: true })
   }
@@ -246,7 +252,7 @@ export function ModelPicker({ chinese, models, selected, completions, connection
       {model && <span className="model-input-icon" role="img" aria-label={inputLabel} title={inputLabel}>
         <Icon name={imageInput ? 'image' : 'modelText'} />
       </span>}
-      <span className="model-option-identity" title={tooltip}>
+      <span className={inSubmenu ? 'model-option-identity' : 'model-option-identity single-line'} title={tooltip}>
         <span className="model-option-title">{title}</span>
         {secondaryName && <span className="model-option-secondary">{secondaryName}</span>}
       </span>
@@ -278,10 +284,10 @@ export function ModelPicker({ chinese, models, selected, completions, connection
   return <div className="model-picker">
     <button className="model-trigger" ref={trigger} type="button" aria-label={`${t.title} · ${label}`}
       aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
-      disabled={disabled} onClick={() => expanded ? close() : setOpen(true)} onKeyDown={event => {
+      disabled={disabled} onClick={() => expanded ? close() : openMenu()} onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
-          setOpen(true)
+          if (!expanded) openMenu()
         }
       }}>
       <Icon name={supportsChatImages(displayModel) ? 'image' : 'modelText'} />

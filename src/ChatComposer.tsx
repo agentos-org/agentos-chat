@@ -26,7 +26,6 @@ interface Props {
   draft: string
   editingMessage: boolean
   running: boolean
-  active: boolean
   stopping: boolean
   connection: 'loading' | 'online' | 'offline'
   modelConnection: 'loading' | 'online' | 'offline'
@@ -44,7 +43,8 @@ interface Props {
   onSend: () => void
   onStop: () => void
   onPickModel: (id: string) => void
-  onRetry: () => void
+  onOpenModels: () => void
+  onRetry?: () => void
 }
 
 interface NativeImageSelection {
@@ -52,9 +52,9 @@ interface NativeImageSelection {
   issue?: ChatImagePickerIssue
 }
 
-export function ChatComposer({ chinese, draft, editingMessage, running, active, stopping, connection, modelConnection, feedback,
+export function ChatComposer({ chinese, draft, editingMessage, running, stopping, connection, modelConnection, feedback,
   models, selected, completions, supportsImages, readingImages, images, onAddImages, onRemoveImage, onPreviewImage,
-  onDraft, onSend, onStop, onPickModel, onRetry }: Props) {
+  onDraft, onSend, onStop, onPickModel, onOpenModels, onRetry }: Props) {
   const t = chinese ? copy.zh : copy.en
   const composing = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -67,7 +67,7 @@ export function ChatComposer({ chinese, draft, editingMessage, running, active, 
     Boolean(draft.trim() || images.length)
   const imageLimitReached = images.length >= maxChatImages
   const offline = connection === 'offline'
-  const canRetry = catalog === 'offline' && !running
+  const canRetry = catalog === 'offline' && !running && Boolean(onRetry)
   const issue = offline ? t.offline : catalog === 'offline' ? t.modelsOffline : imageMismatch ? t.unsupportedImages
     : readingImages ? t.reading
     : feedback?.text || (connection === 'loading' ? t.loading : '')
@@ -160,9 +160,9 @@ export function ChatComposer({ chinese, draft, editingMessage, running, active, 
             </button>
           </>}
           <ModelPicker chinese={chinese} models={models} selected={selected} completions={completions}
-            connection={catalog} disabled={running || pickingImages} onPick={onPickModel} />
+            connection={catalog} disabled={running || pickingImages} onPick={onPickModel} onOpen={onOpenModels} />
         </div>
-        {active ? <button type="button" className="primary stop-button" disabled={stopping} aria-label={t.stop} title={t.stop} onClick={onStop}>
+        {running ? <button type="button" className="primary stop-button" disabled={stopping} aria-label={t.stop} title={t.stop} onClick={onStop}>
           <Icon name="stop" />
         </button> : <button type="submit" className="primary send-button" disabled={!canSend} aria-label={t.send} title={t.send}>
           <Icon name="send" />

@@ -170,6 +170,7 @@
 
 .settings-tool-status::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .settings-tool-status[data-running="true"] { color: var(--text); }
+.settings-tool-status[data-running="true"]::before { background: var(--success); }
 
 .settings-about { display: grid; justify-items: center; text-align: center; }
 .settings-about img { display: block; border-radius: 14px; object-fit: cover; }

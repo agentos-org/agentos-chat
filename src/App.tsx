@@ -12,9 +12,11 @@ import { ImagePreview } from './ImagePreview'
 import { MessageActions } from './MessageActions'
 import { MessageEditor } from './MessageEditor'
 import { SettingsDialog } from './SettingsDialog'
+import { sameModels } from './composer-model'
 import {
   conversationTitle, loadAppearance, loadConnection, loadConversations, newId, recentContext,
-  saveAppearance, saveConnection, saveConversations, type Appearance, type Message, type MessageImage,
+  saveAppearance, saveConnection, saveConversations, savePendingReplies,
+  type Appearance, type Message, type MessageImage, type PendingReply,
 } from './chat-storage'
 import { applyAppearance, getHostContext, subscribeHostContext } from './host-context'
 import { loadChatImage, removeChatImages, storeChatImages } from './image-history'
@@ -30,6 +32,7 @@ type HistoryAction = { id: string; kind: 'rename' | 'delete' }
 type MessageEdit = { messageId: string; images: ChatImage[] | 'loading' | 'missing' }
 
 const assistantPrompt = 'You are the AgentOS Chat assistant. Answer the user clearly and use Markdown when helpful.'
+const pendingSaveDelayMs = 400
 const noMessages: readonly Message[] = []
 const noImages: ChatImage[] = []
 const imageSizeMb = maxChatImageBytes / 1024 ** 2
@@ -81,13 +84,19 @@ function App() {
   const [models, setModels] = useState<ModelInfo[]>([])
   const [feedback, setFeedback] = useState<Record<string, Feedback | undefined>>({})
   const [completions, setCompletions] = useState<Record<string, Completions | undefined>>({})
-  const [run, setRun] = useState<Run>()
+  const [runs, setRuns] = useState<Record<string, Run | undefined>>({})
   const [imagePreview, setImagePreview] = useState<{ src: string; name: string }>()
   const [messageEdit, setMessageEdit] = useState<MessageEdit>()
   const [historyAction, setHistoryAction] = useState<HistoryAction>()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const running = useRef<RunControl>(null)
+  // Each conversation can have at most one reply in flight, but different conversations reply concurrently.
+  const controls = useRef(new Map<string, RunControl>())
+  const pendingReplies = useRef<Record<string, PendingReply>>({})
+  const pendingSave = useRef<number>(undefined)
+  const closing = useRef(false)
+  const modelRequest = useRef(0)
+  const modelsLoaded = useRef(false)
   const imageReads = useRef(new Set<string>())
   const newChatButton = useRef<HTMLButtonElement>(null)
   const log = useRef<HTMLDivElement>(null)
@@ -96,8 +105,24 @@ function App() {
 
   const gateway = useMemo(() => new ChatGateway(createAgentOSClient(preferences.endpoint), config.identifier), [preferences.endpoint, attempt])
   const loadTools = useCallback(() => gateway.tools(), [gateway])
+  // Opening the model picker reloads the catalog. The previous list stays visible and is replaced in place.
+  const refreshModels = useCallback(async () => {
+    if (connection !== 'online') return
+    const request = ++modelRequest.current
+    try {
+      const available = await gateway.models()
+      if (request !== modelRequest.current) return
+      modelsLoaded.current = true
+      setModels(previous => sameModels(previous, available) ? previous : available)
+      setModelConnection('online')
+    } catch {
+      // Keep showing the last known catalog; only report a failure when nothing has been loaded yet.
+      if (request === modelRequest.current && !modelsLoaded.current) setModelConnection('offline')
+    }
+  }, [gateway, connection])
   const messages = chats.find(chat => chat.id === activeId)?.messages ?? noMessages
-  const activeRun = run?.id === activeId ? run : undefined
+  const activeRun = runs[activeId]
+  const replying = Object.keys(runs).length > 0
   const selectedModel = models.find(model => model.id === preferences.modelId)
   const historyTarget = historyAction && chats.find(chat => chat.id === historyAction.id)
   const supportsImages = supportsChatImages(selectedModel)
@@ -112,11 +137,69 @@ function App() {
   const editImages = Array.isArray(edit?.images) ? edit.images : undefined
   const editError = edit?.images === 'missing' ? t.editImagesMissing
     : canGenerate && lastUserMessage?.images?.length && !supportsImages ? t.editImagesUnsupported : undefined
-  const editCanSend = canGenerate && (!run || run.id === activeId) && editImages !== undefined && !editError
+  const editCanSend = canGenerate && editImages !== undefined && !editError
 
-  useEffect(() => saveConversations(chats), [chats])
+  const flushPendingReplies = useCallback(() => {
+    window.clearTimeout(pendingSave.current)
+    pendingSave.current = undefined
+    savePendingReplies(pendingReplies.current)
+  }, [])
+
+  function schedulePendingSave() {
+    pendingSave.current ??= window.setTimeout(flushPendingReplies, pendingSaveDelayMs)
+  }
+
+  useEffect(() => {
+    saveConversations(chats)
+    // A run record is only dropped once its reply is part of the saved conversation, so a reload
+    // in between still finds either the record or the saved reply.
+    let settled = false
+    for (const [id, { reply }] of Object.entries(pendingReplies.current)) {
+      if (chats.some(chat => chat.id === id && chat.messages.some(message => message.id === reply.id))) {
+        delete pendingReplies.current[id]
+        settled = true
+      }
+    }
+    if (settled) flushPendingReplies()
+  }, [chats, flushPendingReplies])
   useEffect(() => saveConnection(preferences), [preferences])
-  useEffect(() => () => running.current?.controller.abort(), [])
+  useEffect(() => {
+    const activeControls = controls.current
+    return () => {
+      for (const control of activeControls.values()) control.controller.abort()
+    }
+  }, [])
+
+  // A reload or shutdown skips React cleanup, so replies that are still streaming are written out here.
+  useEffect(() => {
+    function flushWhenHidden() {
+      if (document.visibilityState === 'hidden') flushPendingReplies()
+    }
+
+    // Closing the page cuts the reply stream. That transport error says nothing about the reply itself,
+    // so from here on the run records must be kept for the next load to restore.
+    function flushOnClose() {
+      closing.current = true
+      flushPendingReplies()
+    }
+
+    function reopened(event: PageTransitionEvent) {
+      if (event.persisted) closing.current = false
+    }
+
+    window.addEventListener('pagehide', flushOnClose)
+    window.addEventListener('beforeunload', flushOnClose)
+    window.addEventListener('pageshow', reopened)
+    document.addEventListener('visibilitychange', flushWhenHidden)
+    return () => {
+      window.removeEventListener('pagehide', flushOnClose)
+      window.removeEventListener('beforeunload', flushOnClose)
+      window.removeEventListener('pageshow', reopened)
+      document.removeEventListener('visibilitychange', flushWhenHidden)
+      window.clearTimeout(pendingSave.current)
+      pendingSave.current = undefined
+    }
+  }, [flushPendingReplies])
 
   useEffect(() => {
     const root = document.documentElement
@@ -147,28 +230,32 @@ function App() {
 
   useEffect(() => {
     let current = true
-    let catalogLoaded = false
     let timer: number | undefined
+    // A new gateway always starts with an unloaded catalog and ignores answers to older requests.
+    modelsLoaded.current = false
+    modelRequest.current++
 
     async function check() {
       try {
         await gateway.checkConnection()
         if (!current) return
         setConnection('online')
-        if (!catalogLoaded) {
+        if (!modelsLoaded.current) {
+          const request = ++modelRequest.current
           try {
             const available = await gateway.models()
-            if (!current) return
-            catalogLoaded = true
-            setModels(available)
+            if (!current || request !== modelRequest.current) return
+            modelsLoaded.current = true
+            setModels(previous => sameModels(previous, available) ? previous : available)
             setModelConnection('online')
           } catch {
-            if (current) setModelConnection('offline')
+            if (current && request === modelRequest.current) setModelConnection('offline')
           }
         }
       } catch {
         if (!current) return
-        catalogLoaded = false
+        modelsLoaded.current = false
+        modelRequest.current++
         setConnection('offline')
         setModelConnection('loading')
         setModels(previous => previous.length ? [] : previous)
@@ -240,12 +327,17 @@ function App() {
   }
 
   function discardReply(id: string) {
-    const current = running.current
-    if (current?.id !== id) return
-    current.discarded = true
-    running.current = null
-    setRun(undefined)
-    current.controller.abort()
+    // A discarded reply must not be restored after a reload.
+    if (pendingReplies.current[id]) {
+      delete pendingReplies.current[id]
+      flushPendingReplies()
+    }
+    const control = controls.current.get(id)
+    if (!control) return
+    control.discarded = true
+    controls.current.delete(id)
+    setRuns(current => withoutConversation(current, id))
+    control.controller.abort()
   }
 
   function append(id: string, message: Message) {
@@ -320,8 +412,7 @@ function App() {
 
   function resendMessage(text: string) {
     const question = text.trim()
-    if (!editCanSend || !editImages || (!question && !editImages.length) ||
-        (running.current && running.current.id !== activeId)) return
+    if (!editCanSend || !editImages || (!question && !editImages.length)) return
 
     const id = activeId
     const previous = messages.slice(0, lastUserIndex)
@@ -346,7 +437,7 @@ function App() {
   function send() {
     const question = draft.trim()
     if ((!question && !images.length) || (images.length && !supportsImages) || readingImages ||
-      running.current || edit || !canGenerate) return
+      controls.current.has(activeId) || edit || !canGenerate) return
 
     const id = activeId
     if (id === emptyId) setEmptyId(newId())
@@ -366,13 +457,20 @@ function App() {
     const startedAt = Date.now()
     const reply: Message = { id: newId(), role: 'assistant', text: '' }
     const control: RunControl = { id, controller, discarded: false }
-    running.current = control
+    controls.current.set(id, control)
+    // Write the run record before anything is generated so even a reload before the first chunk is recoverable.
+    pendingReplies.current[id] = { reply, startedAt }
+    flushPendingReplies()
     nearEnd.current = true
     setFeedback(current => ({ ...current, [id]: undefined }))
-    setRun({ id, controller, reply: { ...reply }, startedAt, stopping: false })
+    setRuns(current => ({ ...current, [id]: { id, controller, reply: { ...reply }, startedAt, stopping: false } }))
 
     function updateReply() {
-      setRun(current => current?.controller === controller ? { ...current, reply: { ...reply } } : current)
+      schedulePendingSave()
+      setRuns(current => {
+        const run = current[id]
+        return run?.controller === controller ? { ...current, [id]: { ...run, reply: { ...reply } } } : current
+      })
     }
 
     void gateway.generate({
@@ -413,24 +511,37 @@ function App() {
       const text = stopped ? t.stopped : error instanceof Error ? error.message : String(error)
       setFeedback(current => ({ ...current, [id]: { text, error: !stopped } }))
     }).finally(() => {
-      if (!control.discarded && (reply.text.trim() || reply.reasoning?.trim())) {
-        append(id, { ...reply, durationMs: Date.now() - startedAt })
+      const keep = !control.discarded && Boolean(reply.text.trim() || reply.reasoning?.trim())
+      if (keep) append(id, { ...reply, durationMs: Date.now() - startedAt })
+      if (controls.current.get(id) === control) {
+        controls.current.delete(id)
+        setRuns(current => withoutConversation(current, id))
       }
-      if (running.current === control) {
-        running.current = null
-        setRun(undefined)
+      // A reply that is kept leaves its run record to the conversation save effect. One that produced
+      // nothing has nothing to restore, so its record goes right away, unless the stream only ended
+      // because the page is closing: then the record is what keeps the turn from coming back blank.
+      if (!keep && !closing.current && pendingReplies.current[id]?.reply === reply) {
+        delete pendingReplies.current[id]
+        flushPendingReplies()
       }
     })
   }
 
   function stop() {
     if (!activeRun || activeRun.stopping) return
-    setRun(current => current?.controller === activeRun.controller ? { ...current, stopping: true } : current)
-    activeRun.controller.abort()
+    const id = activeId
+    const { controller } = activeRun
+    setRuns(current => {
+      const run = current[id]
+      return run?.controller === controller ? { ...current, [id]: { ...run, stopping: true } } : current
+    })
+    controller.abort()
   }
 
   function reconnect() {
-    if (running.current) return
+    if (controls.current.size) return
+    modelsLoaded.current = false
+    modelRequest.current++
     setConnection('loading')
     setModelConnection('loading')
     setModels([])
@@ -464,13 +575,13 @@ function App() {
           {chats.length ? <ul>
             {chats.map(chat => <li key={chat.id}>
               <HistoryChatRow title={conversationTitle(chat) || t.newChat} selected={chat.id === activeId}
-                running={run?.id === chat.id} chinese={chinese} onSelect={() => selectChat(chat.id)}
+                running={Boolean(runs[chat.id])} chinese={chinese} onSelect={() => selectChat(chat.id)}
                 onRename={() => setHistoryAction({ id: chat.id, kind: 'rename' })}
                 onDelete={() => setHistoryAction({ id: chat.id, kind: 'delete' })} />
             </li>)}
           </ul> : <p className="history-empty">{t.historyEmpty}</p>}
         </section>
-        <SidebarControls labels={t} connection={connection} busy={Boolean(run)}
+        <SidebarControls labels={t} connection={connection} busy={replying}
           onSettings={() => setSettingsOpen(true)} onReconnect={reconnect} />
       </aside>
 
@@ -534,13 +645,13 @@ function App() {
           )}
         </div>
         <ChatComposer key={activeId} chinese={chinese} draft={draft} editingMessage={Boolean(edit)}
-          running={Boolean(run)} active={Boolean(activeRun)}
+          running={Boolean(activeRun)}
           stopping={Boolean(activeRun?.stopping)} connection={connection} modelConnection={modelConnection} feedback={feedback[activeId]}
           models={models} selected={selectedModel} completions={completions[activeId]}
           supportsImages={supportsImages} readingImages={readingImages} images={images} onAddImages={addImages} onRemoveImage={removeImage}
           onPreviewImage={previewImage}
           onDraft={value => setDrafts(current => ({ ...current, [activeId]: value }))}
-          onSend={send} onStop={stop} onPickModel={pickModel} onRetry={reconnect} />
+          onSend={send} onStop={stop} onPickModel={pickModel} onOpenModels={refreshModels} onRetry={replying ? undefined : reconnect} />
       </main>
       {imagePreview && <ImagePreview image={imagePreview} chinese={chinese} onClose={() => setImagePreview(undefined)} />}
       {historyAction && historyTarget && <HistoryDialog kind={historyAction.kind} chinese={chinese}

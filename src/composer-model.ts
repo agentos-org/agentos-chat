@@ -8,6 +8,11 @@ export function modelLabel(model: ModelInfo): string {
   return model.name.trim()
 }
 
+// Reloaded catalogs are usually identical, so callers can keep the previous array to skip re-rendering.
+export function sameModels(left: readonly ModelInfo[], right: readonly ModelInfo[]): boolean {
+  return left.length === right.length && JSON.stringify(left) === JSON.stringify(right)
+}
+
 export function formatContextWindow(tokens?: number): string {
   return tokens !== undefined && Number.isFinite(tokens) && tokens > 0 ? windowSizeFormatter.format(tokens) : ''
 }

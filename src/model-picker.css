@@ -57,6 +57,13 @@
   overflow-wrap: anywhere;
 }
 .model-option-secondary { color: var(--muted); font-size: 11px; }
+/* The first-level list shares its row with the plan badge, so names stay on one line and truncate. */
+.model-option-identity.single-line > .model-option-title,
+.model-option-identity.single-line > .model-option-secondary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .model-option-context-window {
   flex: none;
   color: var(--muted);

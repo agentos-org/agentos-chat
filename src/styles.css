@@ -19,6 +19,7 @@
   --accent: #1f2329;
   --on-accent: #fff;
   --error: #b4231e;
+  --success: #34845c;
   --link: #345e92;
   --shadow: 0 12px 24px #0000000d, 0 2px 6px #00000006;
 }
@@ -40,6 +41,7 @@
   --accent: #e6e7ec;
   --on-accent: #1f2329;
   --error: #ff938a;
+  --success: #71c095;
   --link: #a8c8f6;
   --shadow: 0 12px 24px #0000003d, 0 2px 6px #00000024;
 }
@@ -188,10 +190,9 @@ button svg { flex: none; }
   background: var(--hover);
 }
 .connection-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-.connection-dot.online { background: #34845c; }
+.connection-dot.online { background: var(--success); }
 .connection-dot.loading { background: #ab731d; animation: breathe 1.5s ease-in-out infinite alternate; }
 .connection-dot.offline { background: var(--error); }
-[data-theme="dark"] .connection-dot.online { background: #71c095; }
 [data-theme="dark"] .connection-dot.loading { background: #e5b05d; }
 @keyframes breathe { to { opacity: .36; } }
 

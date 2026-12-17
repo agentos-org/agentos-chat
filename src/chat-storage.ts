@@ -35,20 +35,76 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
-function write(key: string, value: unknown) {
+function write(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value))
+    return true
   } catch {
     // The conversation remains usable when local storage is unavailable.
+    return false
   }
 }
 
+function remove(key: string) {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // Nothing to clean up when local storage is unavailable.
+  }
+}
+
+export interface PendingReply {
+  reply: Message
+  startedAt: number
+}
+
+type StoredPendingReply = PendingReply & { updatedAt: number }
+
+const conversationsKey = prefix + 'conversations'
+const pendingRepliesKey = prefix + 'pending-replies'
+
+// Replies that are still streaming only exist in memory. Keeping a run record lets the next page
+// load restore what was generated before an unexpected reload or shutdown. The record is written
+// when a reply starts, before any content exists, so an early reload still leaves a visible
+// "interrupted" reply instead of a blank turn.
+export function savePendingReplies(replies: Readonly<Record<string, PendingReply>>) {
+  const updatedAt = Date.now()
+  const stored: Record<string, StoredPendingReply> = {}
+  for (const [conversationId, { reply, startedAt }] of Object.entries(replies)) {
+    stored[conversationId] = { reply: { ...reply }, startedAt, updatedAt }
+  }
+  if (Object.keys(stored).length) write(pendingRepliesKey, stored)
+  else remove(pendingRepliesKey)
+}
+
 export function loadConversations(): Conversation[] {
-  return read<Conversation[]>(prefix + 'conversations', [])
+  const conversations = read<Conversation[]>(conversationsKey, [])
+  const pending = read<Record<string, Partial<StoredPendingReply> | undefined> | null>(pendingRepliesKey, null)
+  if (!Array.isArray(conversations) || !pending || typeof pending !== 'object' || !Object.keys(pending).length) {
+    return conversations
+  }
+
+  // Anything still pending at load time belongs to a page that was closed mid-reply.
+  const restored = conversations.map(conversation => {
+    const stored = pending[conversation.id]
+    const reply = stored?.reply
+    if (!reply || typeof reply.id !== 'string' || typeof reply.text !== 'string' ||
+        conversation.messages.some(message => message.id === reply.id)) return conversation
+
+    const durationMs = typeof stored.startedAt === 'number' && typeof stored.updatedAt === 'number'
+      ? Math.max(0, stored.updatedAt - stored.startedAt) : undefined
+    const message: Message = {
+      ...reply, role: 'assistant', outcome: reply.outcome === 'stopped' ? 'stopped' : 'failed',
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    }
+    return { ...conversation, messages: [...conversation.messages, message] }
+  })
+  if (write(conversationsKey, restored)) remove(pendingRepliesKey)
+  return restored
 }
 
 export function saveConversations(conversations: Conversation[]) {
-  write(prefix + 'conversations', conversations)
+  write(conversationsKey, conversations)
 }
 
 export function loadConnection() {

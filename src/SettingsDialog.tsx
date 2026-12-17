@@ -19,7 +19,10 @@ const copy = {
       'opentool-server-crawler': '将网页内容提取为 Markdown。',
       'opentool-server-markitdown': '将常见文档转换为 Markdown。',
     },
-    statuses: { running: '运行中', starting: '启动中', unavailable: '不可用', failed: '启动失败', notfound: '未安装', stopped: '已停止' },
+    statuses: {
+      running: '运行中', starting: '启动中', stopping: '停止中', notrunning: '未启动',
+      unavailable: '不可用', failed: '启动失败', notfound: '未安装', stopped: '已停止',
+    },
     unknownStatus: '状态未知', summary: 'AgentOS AI 聊天客户端', version: '版本',
   },
   en: {
@@ -32,7 +35,10 @@ const copy = {
       'opentool-server-crawler': 'Extracts web pages as Markdown.',
       'opentool-server-markitdown': 'Converts common documents to Markdown.',
     },
-    statuses: { running: 'Running', starting: 'Starting', unavailable: 'Unavailable', failed: 'Failed', notfound: 'Not installed', stopped: 'Stopped' },
+    statuses: {
+      running: 'Running', starting: 'Starting', stopping: 'Stopping', notrunning: 'Not running',
+      unavailable: 'Unavailable', failed: 'Failed', notfound: 'Not installed', stopped: 'Stopped',
+    },
     unknownStatus: 'Status unknown', summary: 'AI chat powered by AgentOS', version: 'Version',
   },
 }
