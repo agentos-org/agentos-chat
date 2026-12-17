@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-write-clipboard-text"
+description = "Allows writing plain text to the system clipboard."
+commands.allow = ["write_clipboard_text"]

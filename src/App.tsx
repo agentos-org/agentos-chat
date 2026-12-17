@@ -1,0 +1,584 @@
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { Completions, ModelInfo } from 'agentos-sdk-ts'
+import Markdown from 'react-markdown'
+import config from '../vitul.conf.json'
+import { ChatImageError, maxChatImageBytes, maxChatImages, readChatImage, supportsChatImages, type ChatImage } from './chat-attachments'
+import { ChatComposer } from './ChatComposer'
+import { FloatingMenu } from './FloatingMenu'
+import { HistoryChatRow } from './HistoryChatRow'
+import { HistoryDialog } from './HistoryDialog'
+import { Icon } from './Icon'
+import { MessageActions } from './MessageActions'
+import { SettingsDialog } from './SettingsDialog'
+import {
+  conversationTitle, loadAppearance, loadConnection, loadConversations, newId, recentContext,
+  saveAppearance, saveConnection, saveConversations, type Appearance, type Message, type MessageImage,
+} from './chat-storage'
+import { applyAppearance, getHostContext, subscribeHostContext } from './host-context'
+import { loadChatImageUrl, removeChatImages, storeChatImages } from './image-history'
+import { createAgentOSClient } from './lib/agentos'
+import { ChatGateway } from './lib/chat-gateway'
+
+type Feedback = { text: string; error?: boolean }
+type Connection = 'loading' | 'online' | 'offline'
+type Run = { id: string; controller: AbortController; reply: Message; startedAt: number; stopping: boolean }
+type RunControl = { id: string; controller: AbortController; discarded: boolean }
+type ImageDraft = { images: ChatImage[]; loading: boolean }
+type HistoryAction = { id: string; kind: 'rename' | 'delete' }
+
+const assistantPrompt = 'You are the AgentOS Chat assistant. Answer the user clearly and use Markdown when helpful.'
+const noMessages: readonly Message[] = []
+const noImages: ChatImage[] = []
+const imageSizeMb = maxChatImageBytes / 1024 ** 2
+const native = '__TAURI_INTERNALS__' in window
+const nativeMac = native && navigator.platform.startsWith('Mac')
+const nativeWindows = native && navigator.platform.startsWith('Win')
+
+const copy = {
+  zh: {
+    history: '历史会话', historyEmpty: '还没有会话', newChat: '新建聊天', openHistory: '打开会话列表',
+    closeHistory: '关闭会话列表', welcome: '有什么可以帮你？', assistant: 'AI 助手', you: '你',
+    transcript: '聊天记录', running: '正在执行', processed: '已处理', stopping: '正在停止', halted: '已停止', failed: '回复中断',
+    reasoning: '推理过程', stopped: '已停止生成。', emptyReply: '模型没有返回文字，请重试。',
+    offline: 'AgentOS 未连接', online: 'AgentOS 已连接', loading: '正在连接 AgentOS', settings: '设置', reconnect: '重新连接 AgentOS',
+    imageLimit: `每条消息最多添加 ${maxChatImages} 张图片。`, imageSize: `每张图片不能超过 ${imageSizeMb} MB。`,
+    imageError: '部分图片无法读取，请选择支持的图片文件。', imageMissing: '图片无法显示',
+    window: '窗口操作', minimize: '最小化', maximize: '最大化或还原', close: '关闭窗口',
+  },
+  en: {
+    history: 'Chat history', historyEmpty: 'No conversations yet', newChat: 'New chat', openHistory: 'Open conversations',
+    closeHistory: 'Close conversations', welcome: 'How can I help?', assistant: 'AI assistant', you: 'You',
+    transcript: 'Conversation', running: 'Running', processed: 'Processed', stopping: 'Stopping', halted: 'Stopped', failed: 'Reply interrupted',
+    reasoning: 'Reasoning', stopped: 'Generation stopped.', emptyReply: 'The model returned no text. Try again.',
+    offline: 'AgentOS offline', online: 'AgentOS connected', loading: 'Connecting to AgentOS', settings: 'Settings', reconnect: 'Reconnect to AgentOS',
+    imageLimit: `You can attach up to ${maxChatImages} images per message.`, imageSize: `Images must be ${imageSizeMb} MB or less.`,
+    imageError: 'Some images could not be read. Choose a supported image file.', imageMissing: 'Image unavailable',
+    window: 'Window controls', minimize: 'Minimize', maximize: 'Maximize or restore', close: 'Close window',
+  },
+}
+
+function App() {
+  const { locale } = useSyncExternalStore(subscribeHostContext, getHostContext)
+  const chinese = locale === 'zh-CN'
+  const t = chinese ? copy.zh : copy.en
+  const [chats, setChats] = useState(loadConversations)
+  const [emptyId, setEmptyId] = useState(newId)
+  const [activeId, setActiveId] = useState(() => chats[0]?.id ?? emptyId)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [imageDrafts, setImageDrafts] = useState<Record<string, ImageDraft>>({})
+  const [preferences, setPreferences] = useState(loadConnection)
+  const [appearance, setAppearance] = useState(loadAppearance)
+  const [attempt, setAttempt] = useState(0)
+  const [connection, setConnection] = useState<Connection>('loading')
+  const [modelConnection, setModelConnection] = useState<Connection>('loading')
+  const [models, setModels] = useState<ModelInfo[]>([])
+  const [feedback, setFeedback] = useState<Record<string, Feedback | undefined>>({})
+  const [completions, setCompletions] = useState<Record<string, Completions | undefined>>({})
+  const [run, setRun] = useState<Run>()
+  const [historyAction, setHistoryAction] = useState<HistoryAction>()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const running = useRef<RunControl>(null)
+  const imageReads = useRef(new Set<string>())
+  const newChatButton = useRef<HTMLButtonElement>(null)
+  const log = useRef<HTMLDivElement>(null)
+  const workspace = useRef<HTMLElement>(null)
+  const nearEnd = useRef(true)
+
+  const gateway = useMemo(() => new ChatGateway(createAgentOSClient(preferences.endpoint), config.identifier), [preferences.endpoint, attempt])
+  const loadTools = useCallback(() => gateway.tools(), [gateway])
+  const messages = chats.find(chat => chat.id === activeId)?.messages ?? noMessages
+  const activeRun = run?.id === activeId ? run : undefined
+  const selectedModel = models.find(model => model.id === preferences.modelId)
+  const historyTarget = historyAction && chats.find(chat => chat.id === historyAction.id)
+  const supportsImages = supportsChatImages(selectedModel)
+  const draft = drafts[activeId] ?? ''
+  const images = imageDrafts[activeId]?.images ?? noImages
+  const readingImages = imageDrafts[activeId]?.loading ?? false
+
+  useEffect(() => saveConversations(chats), [chats])
+  useEffect(() => saveConnection(preferences), [preferences])
+  useEffect(() => () => running.current?.controller.abort(), [])
+
+  useEffect(() => {
+    const root = document.documentElement
+    const menuNavigationKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
+
+    function showKeyboardFocus(event: KeyboardEvent) {
+      if (event.isComposing) return
+      const key = event.key
+      const target = event.target instanceof Element ? event.target : null
+      const navigatingMenu = menuNavigationKeys.includes(key) && target?.closest('[role="menu"], [role="tablist"]')
+      const openingMenu = (key === 'ArrowUp' || key === 'ArrowDown') && target?.closest('[aria-haspopup="menu"]')
+      const activatingControl = (key === 'Enter' || key === ' ') && target?.closest('button, a[href]')
+      if (key === 'Tab' || navigatingMenu || openingMenu || activatingControl) root.setAttribute('data-keyboard-focus', '')
+    }
+
+    function hideKeyboardFocus() {
+      root.removeAttribute('data-keyboard-focus')
+    }
+
+    document.addEventListener('keydown', showKeyboardFocus, true)
+    document.addEventListener('pointerdown', hideKeyboardFocus, true)
+    return () => {
+      document.removeEventListener('keydown', showKeyboardFocus, true)
+      document.removeEventListener('pointerdown', hideKeyboardFocus, true)
+      hideKeyboardFocus()
+    }
+  }, [])
+
+  useEffect(() => {
+    let current = true
+    let catalogLoaded = false
+    let timer: number | undefined
+
+    async function check() {
+      try {
+        await gateway.checkConnection()
+        if (!current) return
+        setConnection('online')
+        if (!catalogLoaded) {
+          try {
+            const available = await gateway.models()
+            if (!current) return
+            catalogLoaded = true
+            setModels(available)
+            setModelConnection('online')
+          } catch {
+            if (current) setModelConnection('offline')
+          }
+        }
+      } catch {
+        if (!current) return
+        catalogLoaded = false
+        setConnection('offline')
+        setModelConnection('loading')
+        setModels(previous => previous.length ? [] : previous)
+      } finally {
+        if (current) timer = window.setTimeout(check, 15_000)
+      }
+    }
+
+    void check()
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [gateway])
+
+  useLayoutEffect(() => {
+    nearEnd.current = true
+    scrollToEnd()
+  }, [activeId])
+
+  useLayoutEffect(() => {
+    if (nearEnd.current) scrollToEnd()
+  }, [messages, activeRun])
+
+  function scrollToEnd() {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight
+  }
+
+  function selectChat(id: string) {
+    setActiveId(id)
+    setDrawerOpen(false)
+    requestAnimationFrame(() => workspace.current?.querySelector('textarea')?.focus())
+  }
+
+  function renameChat(id: string, title: string) {
+    setChats(list => list.map(chat => chat.id === id ? { ...chat, title } : chat))
+    setHistoryAction(undefined)
+  }
+
+  function deleteChat(id: string) {
+    const index = chats.findIndex(chat => chat.id === id)
+    if (index < 0) return
+
+    const currentRun = running.current
+    if (currentRun?.id === id) {
+      currentRun.discarded = true
+      running.current = null
+      setRun(undefined)
+      currentRun.controller.abort()
+    }
+    gateway.resetSession(id)
+    imageReads.current.delete(id)
+    setDrafts(current => withoutConversation(current, id))
+    setImageDrafts(current => withoutConversation(current, id))
+    setFeedback(current => withoutConversation(current, id))
+    setCompletions(current => withoutConversation(current, id))
+    setChats(list => list.filter(chat => chat.id !== id))
+    setHistoryAction(undefined)
+
+    const imageIds = chats[index].messages.flatMap(message => message.images?.map(image => image.id) ?? [])
+    void removeChatImages(imageIds).catch(error => console.warn('Could not remove saved chat images.', error))
+
+    if (activeId === id) selectChat(chats[index + 1]?.id ?? chats[index - 1]?.id ?? emptyId)
+    else requestAnimationFrame(() => newChatButton.current?.focus())
+  }
+
+  function append(id: string, message: Message) {
+    const updatedAt = Date.now()
+    setChats(list => {
+      const current = list.find(chat => chat.id === id)
+      return [
+        { ...current, id, updatedAt, messages: [...(current?.messages ?? []), message] },
+        ...list.filter(chat => chat.id !== id),
+      ]
+    })
+  }
+
+  function addImages(files: File[]) {
+    const id = activeId
+    if (!supportsImages || imageReads.current.has(id) || !files.length) return
+    const slots = maxChatImages - images.length
+    if (slots <= 0) {
+      setFeedback(current => ({ ...current, [id]: { text: t.imageLimit, error: true } }))
+      return
+    }
+
+    imageReads.current.add(id)
+    setImageDrafts(current => ({ ...current, [id]: { images, loading: true } }))
+    setFeedback(current => ({ ...current, [id]: undefined }))
+    void Promise.allSettled(files.slice(0, slots).map(readChatImage)).then(results => {
+      if (!imageReads.current.delete(id)) return
+      const added = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+      const failed = results.find(result => result.status === 'rejected')
+      const error = failed?.reason
+      const text = error instanceof ChatImageError && error.code === 'too-large' ? t.imageSize
+        : failed ? t.imageError : files.length > slots ? t.imageLimit : undefined
+      setImageDrafts(current => ({ ...current, [id]: { images: [...(current[id]?.images ?? []), ...added], loading: false } }))
+      if (text) setFeedback(current => ({ ...current, [id]: { text, error: true } }))
+    })
+  }
+
+  function removeImage(imageId: string) {
+    setImageDrafts(current => {
+      const entry = current[activeId]
+      if (!entry) return current
+      return { ...current, [activeId]: { ...entry, images: entry.images.filter(image => image.id !== imageId) } }
+    })
+  }
+
+  function send() {
+    const question = draft.trim()
+    if ((!question && !images.length) || (images.length && !supportsImages) || readingImages ||
+      running.current || connection !== 'online' || modelConnection !== 'online') return
+
+    const id = activeId
+    const controller = new AbortController()
+    const { signal } = controller
+    const startedAt = Date.now()
+    const reply: Message = { id: newId(), role: 'assistant', text: '' }
+    const control: RunControl = { id, controller, discarded: false }
+    running.current = control
+    nearEnd.current = true
+    if (id === emptyId) setEmptyId(newId())
+    setDrafts(current => ({ ...current, [id]: '' }))
+    setImageDrafts(current => current[id] ? { ...current, [id]: { images: [], loading: false } } : current)
+    setFeedback(current => ({ ...current, [id]: undefined }))
+    storeChatImages(images)
+    append(id, {
+      id: newId(), role: 'user', text: question,
+      ...(images.length ? { images: images.map(({ id, name }) => ({ id, name })) } : {}),
+    })
+    setRun({ id, controller, reply: { ...reply }, startedAt, stopping: false })
+
+    function updateReply() {
+      setRun(current => current?.controller === controller ? { ...current, reply: { ...reply } } : current)
+    }
+
+    void gateway.generate({
+      prompt: assistantPrompt,
+      question,
+      images,
+      signal,
+      modelId: selectedModel?.id ?? '',
+      supportsToolCall: selectedModel?.capabilities.tool_call,
+      sessionKey: id,
+      previousConversation: recentContext(messages),
+      onText: text => {
+        if (signal.aborted) return
+        reply.text = text
+        updateReply()
+      },
+      onReasoning: text => {
+        if (signal.aborted) return
+        reply.reasoning = text
+        updateReply()
+      },
+      onCompletions: value => {
+        if (control.discarded) return
+        setCompletions(current => {
+          const previous = current[id]
+          if (!value.usage && previous?.usage && (!value.model || value.model === previous.model)) return current
+          return { ...current, [id]: value }
+        })
+      },
+    }).then(text => {
+      if (control.discarded) return
+      if (text) reply.text = text
+      if (!reply.text.trim()) setFeedback(current => ({ ...current, [id]: { text: t.emptyReply } }))
+    }).catch((error: unknown) => {
+      if (control.discarded) return
+      const stopped = signal.aborted && error === signal.reason
+      reply.outcome = stopped ? 'stopped' : 'failed'
+      const text = stopped ? t.stopped : error instanceof Error ? error.message : String(error)
+      setFeedback(current => ({ ...current, [id]: { text, error: !stopped } }))
+    }).finally(() => {
+      if (!control.discarded && (reply.text.trim() || reply.reasoning?.trim())) {
+        append(id, { ...reply, durationMs: Date.now() - startedAt })
+      }
+      if (running.current === control) {
+        running.current = null
+        setRun(undefined)
+      }
+    })
+  }
+
+  function stop() {
+    if (!activeRun || activeRun.stopping) return
+    setRun(current => current?.controller === activeRun.controller ? { ...current, stopping: true } : current)
+    activeRun.controller.abort()
+  }
+
+  function reconnect() {
+    if (running.current) return
+    setConnection('loading')
+    setModelConnection('loading')
+    setModels([])
+    setCompletions({})
+    setAttempt(value => value + 1)
+  }
+
+  function changeAppearance(next: Appearance) {
+    setAppearance(next)
+    applyAppearance(next)
+    saveAppearance(next)
+  }
+
+  function pickModel(modelId: string) {
+    if (modelId === preferences.modelId) return
+    setCompletions({})
+    setPreferences(previous => ({ ...previous, modelId }))
+  }
+
+  const transcript = activeRun ? [...messages, activeRun.reply] : messages
+  return (
+    <div className={['chat-layout', nativeMac && 'native-mac', nativeWindows && 'native-windows', drawerOpen && 'sidebar-open'].filter(Boolean).join(' ')}>
+      {drawerOpen && <button className="sidebar-scrim" type="button" onClick={() => setDrawerOpen(false)} aria-label={t.closeHistory} />}
+      <aside id="conversations" className="chat-sidebar" aria-label={t.history}>
+        {native && <div className="sidebar-drag-region" data-tauri-drag-region aria-hidden="true" />}
+        <div className="sidebar-top">
+          <button ref={newChatButton} type="button" className="new-chat" onClick={() => selectChat(emptyId)}><Icon name="add" />{t.newChat}</button>
+        </div>
+        <section className="history" aria-labelledby="history-title">
+          <h2 id="history-title">{t.history}</h2>
+          {chats.length ? <ul>
+            {chats.map(chat => <li key={chat.id}>
+              <HistoryChatRow title={conversationTitle(chat) || t.newChat} selected={chat.id === activeId}
+                running={run?.id === chat.id} chinese={chinese} onSelect={() => selectChat(chat.id)}
+                onRename={() => setHistoryAction({ id: chat.id, kind: 'rename' })}
+                onDelete={() => setHistoryAction({ id: chat.id, kind: 'delete' })} />
+            </li>)}
+          </ul> : <p className="history-empty">{t.historyEmpty}</p>}
+        </section>
+        <SidebarControls labels={t} connection={connection} busy={Boolean(run)}
+          onSettings={() => setSettingsOpen(true)} onReconnect={reconnect} />
+      </aside>
+
+      <main className="chat-workspace" ref={workspace}>
+        {native && <div className="workspace-drag-region" data-tauri-drag-region aria-hidden="true" />}
+        <button type="button" className="icon-button sidebar-toggle" aria-label={drawerOpen ? t.closeHistory : t.openHistory}
+          aria-controls="conversations" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(value => !value)}>
+          <Icon name="sidebar" />
+        </button>
+        {nativeWindows && <WindowControls labels={t} />}
+        <div className="transcript" role="region" aria-label={t.transcript} ref={log} onScroll={event => {
+          const element = event.currentTarget
+          nearEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 72
+        }}>
+          {transcript.length === 0 ? (
+            <div className="welcome">
+              <div className="welcome-icon"><Icon name="chatFilled" /></div>
+              <h1>{t.welcome}</h1>
+            </div>
+          ) : (
+            <div className="transcript-content">
+              {transcript.map(message => message.role === 'user' ? (
+                <div className="message-item" data-role="user" key={message.id}>
+                  <article className="chat-message user-message" aria-label={t.you}>
+                    {!!message.images?.length && <div className="message-images">
+                      {message.images.map(image => <SentImage image={image} fallback={t.imageMissing} key={image.id}
+                        onLoad={() => { if (nearEnd.current) scrollToEnd() }} />)}
+                    </div>}
+                    {message.text && <div>{message.text}</div>}
+                  </article>
+                  {!!message.text.trim() && <MessageActions text={message.text} chinese={chinese} />}
+                </div>
+              ) : (
+                <div className="assistant-turn" key={message.id}>
+                  {(message.id === activeRun?.reply.id || message.durationMs !== undefined || message.reasoning?.trim()) &&
+                    <ReplyProcess labels={t} chinese={chinese} message={message}
+                      active={message.id === activeRun?.reply.id ? activeRun : undefined} />}
+                  {message.text.trim() && <div className="message-item" data-role="assistant">
+                    <article className="chat-message assistant-message" aria-label={t.assistant}>
+                      <div className="assistant-icon"><Icon name="chatFilled" /></div>
+                      <ReplyMarkdown text={message.text} />
+                    </article>
+                    <MessageActions text={message.text} chinese={chinese} />
+                  </div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <ChatComposer key={activeId} chinese={chinese} draft={draft} running={Boolean(run)} active={Boolean(activeRun)}
+          stopping={Boolean(activeRun?.stopping)} connection={connection} modelConnection={modelConnection} feedback={feedback[activeId]}
+          models={models} selected={selectedModel} completions={completions[activeId]}
+          supportsImages={supportsImages} readingImages={readingImages} images={images} onAddImages={addImages} onRemoveImage={removeImage}
+          onDraft={value => setDrafts(current => ({ ...current, [activeId]: value }))}
+          onSend={send} onStop={stop} onPickModel={pickModel} onRetry={reconnect} />
+      </main>
+      {historyAction && historyTarget && <HistoryDialog kind={historyAction.kind} chinese={chinese}
+        title={conversationTitle(historyTarget) || t.newChat} onClose={() => setHistoryAction(undefined)}
+        onRename={title => renameChat(historyTarget.id, title)} onDelete={() => deleteChat(historyTarget.id)} />}
+      {settingsOpen && <SettingsDialog chinese={chinese} appearance={appearance} loadTools={loadTools}
+        onAppearance={changeAppearance} onClose={() => setSettingsOpen(false)} />}
+    </div>
+  )
+}
+
+function withoutConversation<T>(values: Record<string, T>, id: string) {
+  if (!Object.hasOwn(values, id)) return values
+  const next = { ...values }
+  delete next[id]
+  return next
+}
+
+function SentImage({ image, fallback, onLoad }: { image: MessageImage; fallback: string; onLoad: () => void }) {
+  const [url, setUrl] = useState<string | null>()
+  useEffect(() => {
+    let current = true
+    void loadChatImageUrl(image.id).then(result => {
+      if (current) setUrl(result ?? null)
+    })
+    return () => { current = false }
+  }, [image.id])
+
+  if (url === undefined) return null
+  if (!url) return <span className="message-image-fallback" title={fallback}>{image.name}</span>
+  return <img src={url} alt={image.name} decoding="async" onLoad={onLoad} onError={() => setUrl(null)} />
+}
+
+type Labels = (typeof copy)['en'] | (typeof copy)['zh']
+
+const ReplyMarkdown = memo(function ReplyMarkdown({ text, className }: { text: string; className?: string }) {
+  return <div className={className ? `markdown ${className}` : 'markdown'}>
+    <Markdown skipHtml disallowedElements={['img']} components={{
+      a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
+    }}>{text}</Markdown>
+  </div>
+})
+
+function ReplyProcess({ labels, chinese, message, active }: {
+  labels: Labels
+  chinese: boolean
+  message: Message
+  active?: Run
+}) {
+  const [now, setNow] = useState(Date.now)
+  const [preference, setPreference] = useState<{ running: boolean; expanded: boolean }>()
+  const id = useId()
+  const startedAt = active?.startedAt
+  const running = startedAt !== undefined
+  const expanded = preference?.running === running ? preference.expanded : running
+  const reasoning = message.reasoning?.trim()
+
+  useEffect(() => {
+    if (startedAt === undefined) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [startedAt])
+
+  const duration = running ? now - startedAt : message.durationMs
+  const seconds = duration === undefined ? undefined : Math.max(0, Math.round(duration / 1000))
+  const elapsed = seconds === undefined ? '' : seconds < 60 ? (chinese ? `${seconds} 秒` : `${seconds}s`)
+    : chinese ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  const status = active ? (active.stopping ? labels.stopping : labels.running)
+    : message.outcome === 'stopped' ? labels.halted : message.outcome === 'failed' ? labels.failed : labels.processed
+  const caption = <>
+    {running && <span className="reply-process-spinner" aria-hidden="true" />}
+    <span role={running ? 'status' : undefined}>{status}</span>
+    {elapsed && <span className="reply-process-time">{elapsed}</span>}
+  </>
+
+  return <div className="reply-process">
+    <div className="reply-process-heading">
+      {reasoning ? <button type="button" className="reply-process-caption reply-process-toggle" title={labels.reasoning}
+        aria-expanded={expanded} aria-controls={id} onClick={() => setPreference({ running, expanded: !expanded })}>
+        {caption}<Icon name="dropdown" />
+      </button> : <div className="reply-process-caption">{caption}</div>}
+      <span className="reply-process-rule" aria-hidden="true" />
+    </div>
+    {reasoning && <div id={id} hidden={!expanded} role="region" aria-label={labels.reasoning}>
+      {expanded && <ReplyMarkdown text={reasoning} className="reply-process-content" />}
+    </div>}
+  </div>
+}
+
+function SidebarControls({ labels, connection, busy, onSettings, onReconnect }: {
+  labels: Labels
+  connection: Connection
+  busy: boolean
+  onSettings: () => void
+  onReconnect: () => void
+}) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const id = useId()
+  const label = labels[connection]
+
+  return (
+    <div className="sidebar-footer">
+      <button type="button" className="sidebar-settings" onClick={onSettings}>
+        <Icon name="settings" />{labels.settings}
+      </button>
+      <button ref={trigger} type="button" className="connection-trigger" aria-label={label} title={label}
+        aria-haspopup="menu" aria-expanded={menuOpen} aria-controls={menuOpen ? id : undefined}
+        onClick={() => setMenuOpen(open => !open)} onKeyDown={event => {
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          setMenuOpen(true)
+        }}>
+        <span className={`connection-dot ${connection}`} aria-hidden="true" />
+      </button>
+      <FloatingMenu anchor={trigger} open={menuOpen} onClose={() => setMenuOpen(false)} id={id} label={label} side="top" align="end">
+        <button type="button" className="floating-menu-action" role="menuitem" tabIndex={-1} disabled={busy} onClick={() => {
+          setMenuOpen(false)
+          trigger.current?.focus()
+          onReconnect()
+        }}>
+          <Icon name="refresh" /><span>{labels.reconnect}</span>
+        </button>
+      </FloatingMenu>
+    </div>
+  )
+}
+
+function WindowControls({ labels }: { labels: Labels }) {
+  function action(command: string) {
+    const internals = (window as Window & { __TAURI_INTERNALS__?: { invoke: (command: string, args: object) => Promise<unknown> } }).__TAURI_INTERNALS__
+    void internals?.invoke(`plugin:window|${command}`, {}).catch(console.error)
+  }
+
+  return (
+    <div className="window-controls" role="group" aria-label={labels.window}>
+      <button type="button" aria-label={labels.minimize} title={labels.minimize} onClick={() => action('minimize')}>–</button>
+      <button type="button" aria-label={labels.maximize} title={labels.maximize} onClick={() => action('toggle_maximize')}>□</button>
+      <button type="button" aria-label={labels.close} title={labels.close} onClick={() => action('close')}><Icon name="close" /></button>
+    </div>
+  )
+}
+
+export default App

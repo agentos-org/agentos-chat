@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-get-system-info"
+description = "Allows reading basic system information from the local desktop."
+commands.allow = ["get_system_info"]

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Local desktop features for the main AgentOS Chat window",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "allow-get-system-info"]
+}

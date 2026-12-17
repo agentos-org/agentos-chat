@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "macos-clipboard",
+  "description": "Text clipboard writes for the main macOS chat window",
+  "platforms": ["macOS"],
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-write-clipboard-text"]
+}

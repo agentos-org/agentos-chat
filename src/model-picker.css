@@ -1,0 +1,66 @@
+.composer-footer .model-picker { max-width: min(80%, 360px); }
+.model-picker > .model-context { flex: none; color: var(--muted); }
+
+.model-submenu-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding: 2px 2px 5px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+.model-submenu-header > span, .model-submenu-selection {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-submenu-selection { max-width: 42%; color: var(--muted); font-size: 11px; }
+.model-submenu-back {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 16px;
+}
+.model-submenu-back:hover,
+:where(:root[data-keyboard-focus]) .model-submenu-back:focus { color: var(--text); background: var(--hover); }
+.model-submenu-back:focus { outline-offset: -2px; }
+.model-submenu-chevron { transform: rotate(-90deg); }
+.model-submenu-chevron.left { transform: rotate(90deg); }
+.model-option[aria-expanded="true"] { background: var(--selected); }
+.model-input-icon { display: grid; place-items: center; flex: 0 0 16px; }
+.model-option-identity {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 6px;
+  min-width: 0;
+  line-height: 1.35;
+}
+.model-option-title, .model-option-secondary {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.model-option-secondary { color: var(--muted); font-size: 11px; }
+.model-option-context-window {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
