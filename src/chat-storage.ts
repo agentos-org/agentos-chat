@@ -138,9 +138,13 @@ export function recentContext(messages: readonly Message[]) {
   })))
 }
 
-export function conversationTitle(conversation: Conversation) {
+// The title is derived on render. A manual rename wins, then the first message text. When the first
+// message only has images, the caller's localized placeholder is used because image file names are
+// often hashes or garbled characters and make poor titles.
+export function conversationTitle(conversation: Conversation, imageTitle: string) {
   const first = conversation.messages[0]
-  return conversation.title?.trim() || first?.text.trim().replace(/\s+/g, ' ') || first?.images?.[0]?.name || ''
+  const text = first?.text.trim().replace(/\s+/g, ' ')
+  return conversation.title?.trim() || text || (first?.images?.length ? imageTitle : '')
 }
 
 export function newId(): string {

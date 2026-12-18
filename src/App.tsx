@@ -49,7 +49,7 @@ const copy = {
     offline: 'AgentOS 未连接', online: 'AgentOS 已连接', loading: '正在连接 AgentOS', settings: '设置', reconnect: '重新连接 AgentOS',
     imageLimit: `每条消息最多添加 ${maxChatImages} 张图片。`, imageSize: `每张图片不能超过 ${imageSizeMb} MB。`,
     imageError: '部分图片无法读取，请选择支持的图片文件。', imageMissing: '图片无法显示',
-    previewImage: '预览图片',
+    previewImage: '预览图片', imageTitle: '[图片]',
     editImagesMissing: '原消息的图片无法读取。', editImagesUnsupported: '请选择支持图片的模型来重新发送。',
     window: '窗口操作', minimize: '最小化', maximize: '最大化或还原', close: '关闭窗口',
   },
@@ -61,7 +61,7 @@ const copy = {
     offline: 'AgentOS offline', online: 'AgentOS connected', loading: 'Connecting to AgentOS', settings: 'Settings', reconnect: 'Reconnect to AgentOS',
     imageLimit: `You can attach up to ${maxChatImages} images per message.`, imageSize: `Images must be ${imageSizeMb} MB or less.`,
     imageError: 'Some images could not be read. Choose a supported image file.', imageMissing: 'Image unavailable',
-    previewImage: 'Preview image',
+    previewImage: 'Preview image', imageTitle: '[Image]',
     editImagesMissing: 'Could not read the original message’s images.', editImagesUnsupported: 'Choose a model that supports images to resend.',
     window: 'Window controls', minimize: 'Minimize', maximize: 'Maximize or restore', close: 'Close window',
   },
@@ -574,7 +574,7 @@ function App() {
           <h2 id="history-title">{t.history}</h2>
           {chats.length ? <ul>
             {chats.map(chat => <li key={chat.id}>
-              <HistoryChatRow title={conversationTitle(chat) || t.newChat} selected={chat.id === activeId}
+              <HistoryChatRow title={conversationTitle(chat, t.imageTitle) || t.newChat} selected={chat.id === activeId}
                 running={Boolean(runs[chat.id])} chinese={chinese} onSelect={() => selectChat(chat.id)}
                 onRename={() => setHistoryAction({ id: chat.id, kind: 'rename' })}
                 onDelete={() => setHistoryAction({ id: chat.id, kind: 'delete' })} />
@@ -655,7 +655,7 @@ function App() {
       </main>
       {imagePreview && <ImagePreview image={imagePreview} chinese={chinese} onClose={() => setImagePreview(undefined)} />}
       {historyAction && historyTarget && <HistoryDialog kind={historyAction.kind} chinese={chinese}
-        title={conversationTitle(historyTarget) || t.newChat} onClose={() => setHistoryAction(undefined)}
+        title={conversationTitle(historyTarget, t.imageTitle) || t.newChat} onClose={() => setHistoryAction(undefined)}
         onRename={title => renameChat(historyTarget.id, title)} onDelete={() => deleteChat(historyTarget.id)} />}
       {settingsOpen && <SettingsDialog chinese={chinese} appearance={appearance} loadTools={loadTools}
         onAppearance={changeAppearance} onClose={() => setSettingsOpen(false)} />}
