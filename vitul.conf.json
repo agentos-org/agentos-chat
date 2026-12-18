@@ -47,7 +47,7 @@
     "targets": ["agentos/arm64", "agentos/x64"],
     "open": {
       "mode": "window",
-      "titleBar": "overlay",
+      "titleBar": "system",
       "defaultWidth": 1060,
       "defaultHeight": 730,
       "minWidth": 520,
